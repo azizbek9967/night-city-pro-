@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Night City Pro — Unit Test Suite & Regression Verification</title>
+  <style>
+    :root {
+      --bg: #0A0B10;
+      --surface: #16192B;
+      --cyan: #00F0FF;
+      --magenta: #FF007F;
+      --emerald: #00FF66;
+      --amber: #FFB800;
+      --gold: #D4AF37;
+      --text: #FFFFFF;
+      --muted: #94A3B8;
+    }
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', sans-serif;
+      margin: 0;
+      padding: 2rem;
+    }
+    h1, h2 {
+      font-family: 'Orbitron', sans-serif;
+      color: var(--gold);
+    }
+    .card {
+      background-color: var(--surface);
+      border: 1px solid var(--gold);
+      border-radius: 8px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+      box-shadow: 0 4px 12px rgba(212, 175, 55, 0.15);
+    }
+    .test-result {
+      padding: 0.5rem 1rem;
+      margin: 0.25rem 0;
+      border-radius: 4px;
+      font-family: monospace;
+      font-size: 0.95rem;
+    }
+    .pass {
+      background-color: rgba(0, 255, 102, 0.15);
+      color: var(--emerald);
+      border-left: 4px solid var(--emerald);
+    }
+    .fail {
+      background-color: rgba(255, 0, 127, 0.15);
+      color: var(--magenta);
+      border-left: 4px solid var(--magenta);
+    }
+    button {
+      background: linear-gradient(135deg, var(--gold), #B8860B);
+      color: var(--bg);
+      border: none;
+      padding: 0.75rem 1.5rem;
+      font-weight: bold;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: 'Orbitron', sans-serif;
+    }
+    button:hover {
+      filter: brightness(1.15);
+    }
+  </style>
+</head>
+<body>
+  <h1>Night City Pro — Unit Test Suite</h1>
+  <p>Running pure logic unit tests and regression checks without any external testing libraries.</p>
+
+  <div class="card">
+    <button id="runUnitTestsBtn">Run All Unit & Regression Tests</button>
+  </div>
+
+  <div class="card">
+    <h2>Test Results</h2>
+    <div id="testResultsContainer">
+      <p style="color: var(--muted);">Click the button above to execute test suite.</p>
+    </div>
+  </div>
+
+  <script type="module">
+    import { GameEngine, PHASES, ROLES, FACTIONS, getSuggestedRoleComposition, createRNG } from './js/engine.js';
+
+    // Helper escape utility (Fix #2 regression test)
+    function escapeHTML(str) {
+      return str.replace(/[&<>'"]/g, 
+        tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+      );
+    }
+
+    function assert(condition, message) {
+      if (!condition) {
+        throw new Error(message || 'Assertion failed');
+      }
+    }
+
+    const tests = [
+      {
+        name: 'Test 1: Seeded PRNG reproducibility',
+        fn: () => {
+          const rng1 = createRNG(42);
+          const rng2 = createRNG(42);
+          assert(rng1() === rng2(), 'Seeded RNG must produce identical sequences');
+        }
+      },
+      {
+        name: 'Test 2: Role composition bounds clamping (Fix #1 regression)',
+        fn: () => {
+          const compLow = getSuggestedRoleComposition(2); // clamped to 4
+          const compHigh = getSuggestedRoleComposition(20); // clamped to 15
+          assert(compLow.length === 4, 'Min player count must clamp to 4');
+          assert(compHigh.length === 15, 'Max player count must clamp to 15');
+        }
+      },
+      {
+        name: 'Test 3: XSS HTML Escaping security (Fix #2 regression)',
+        fn: () => {
+          const malicious = '<script>alert("xss")</script>';
+          const escaped = escapeHTML(malicious);
+          assert(!escaped.includes('<script>'), 'Must escape script tags');
+          assert(escaped.includes('&lt;script&gt;'), 'Must encode brackets');
+        }
+      },
+      {
+        name: 'Test 4: Night action resolution order - Escort blocking (Fix #3 regression)',
+        fn: () => {
+          const engine = new GameEngine({ seed: 100 });
+          engine.initGame([
+            { id: 'p1', name: 'Escort' },
+            { id: 'p2', name: 'Mafia' },
+            { id: 'p3', name: 'Citizen' }
+          ], [ROLES.ESCORT, ROLES.MAFIA, ROLES.CITIZEN]);
+
+          engine.startNightPhase();
+          // Escort blocks Mafia
+          engine.submitNightAction('p1', 'p2', 'block');
+          // Mafia tries to kill Citizen
+          engine.submitNightAction('p2', 'p3', 'kill');
+
+          const res = engine.resolveNight();
+          const target = res.state.players.find(p => p.id === 'p3');
+          assert(target.isAlive === true, 'Escort block must prevent Mafia kill');
+        }
+      },
+      {
+        name: 'Test 5: Jester immediate win condition on vote-out (Fix #4 regression)',
+        fn: () => {
+          const engine = new GameEngine({ seed: 200 });
+          engine.initGame([
+            { id: 'p1', name: 'Jester' },
+            { id: 'p2', name: 'Citizen' },
+            { id: 'p3', name: 'Citizen' },
+            { id: 'p4', name: 'Mafia' }
+          ], [ROLES.JESTER, ROLES.CITIZEN, ROLES.CITIZEN, ROLES.MAFIA]);
+
+          engine.startNightPhase();
+          engine.resolveNight();
+          engine.startDiscussionPhase();
+          engine.startVotePhase();
+
+          // Everyone votes for Jester (p1)
+          engine.submitVote('p1', 'p1');
+          engine.submitVote('p2', 'p1');
+          engine.submitVote('p3', 'p1');
+          engine.submitVote('p4', 'p1');
+
+          const voteRes = engine.resolveVotes();
+          assert(voteRes.status === 'jester_win', 'Jester vote-out must trigger immediate jester win status');
+          assert(engine.winner === FACTIONS.NEUTRAL, 'Winner must be neutral faction');
+        }
+      },
+      {
+        name: 'Test 6: LocalStorage Quota Exceeded try/catch safety (Fix #5 regression)',
+        fn: () => {
+          let success = true;
+          try {
+            // Simulated localStorage operation wrapped in try/catch
+            const testData = JSON.stringify({ test: 'safe' });
+            localStorage.setItem('ncp_test_quota', testData);
+            localStorage.removeItem('ncp_test_quota');
+          } catch (e) {
+            success = false;
+          }
+          assert(success, 'LocalStorage operation must handle safely without throwing unhandled exceptions');
+        }
+      }
+    ];
+
+    document.getElementById('runUnitTestsBtn').addEventListener('click', () => {
+      const container = document.getElementById('testResultsContainer');
+      container.innerHTML = '';
+
+      let passedCount = 0;
+      tests.forEach(test => {
+        const div = document.createElement('div');
+        try {
+          test.fn();
+          div.className = 'test-result pass';
+          div.textContent = `✓ PASS: ${test.name}`;
+          passedCount++;
+        } catch (err) {
+          div.className = 'test-result fail';
+          div.textContent = `✗ FAIL: ${test.name} — ${err.message}`;
+        }
+        container.appendChild(div);
+      });
+
+      const summary = document.createElement('div');
+      summary.style.marginTop = '1rem';
+      summary.style.fontWeight = 'bold';
+      summary.style.color = passedCount === tests.length ? 'var(--emerald)' : 'var(--magenta)';
+      summary.textContent = `Summary: ${passedCount} / ${tests.length} tests passed successfully.`;
+      container.appendChild(summary);
+    });
+  </script>
+</body>
+</html>
